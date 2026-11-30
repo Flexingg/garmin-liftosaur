@@ -186,8 +186,14 @@ def copy_msg(w, m, ts=None, overrides=None):
 
 # ------------------------------------------------------------------- build
 
-def build(session: dict, template_path: str, out_path: str, serial_override=None):
+def build(session: dict, template_path: str, out_path: str, serial_override=None,
+          tiz_template_path: str | None = None):
     tpl = Template(template_path)
+    tiz_tpl = tpl
+    if not tpl.tiz_proto and tiz_template_path and tiz_template_path != template_path:
+        alt = Template(tiz_template_path)
+        if alt.tiz_proto and alt.layout(216):
+            tiz_tpl = alt
     sport_key = session.get("sport", "walking")
     sp = SPORTS.get(sport_key)
     if sp is None:
@@ -225,6 +231,7 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
     def step_rate(t):  # steps per second
         return sum(c / max(1.0, b - a) for a, b, c in steps if a <= t < b)
 
+    has_steps = bool(steps)
     for t in secs:
         lat = interp_series(lat_pts, t, 30)
         lon = interp_series(lon_pts, t, 30)
@@ -237,10 +244,10 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
         if lat is not None:
             prev = (lat, lon)
         h = interp_series(hr, t, hr_gap)
-        spm = step_rate(t) * 60.0
+        spm = step_rate(t) * 60.0 if has_steps else 0.0
         rec.append({"t": t, "lat": lat, "lon": lon, "alt": alt, "dist": cum,
                     "hr": int(round(h)) if h is not None else None,
-                    "cad": spm / 2.0 if sp["moving"] and spm > 0 else (0 if sp["moving"] else None)})
+                    "cad": (spm / 2.0 if spm > 0 else 0) if (sp["moving"] and has_steps) else None})
     # speed = smoothed distance derivative
     for i, r in enumerate(rec):
         j0, j1 = max(0, i - 5), min(len(rec) - 1, i + 5)
@@ -271,7 +278,7 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
         else:
             copy_msg(w, m, ts=s_fit if 253 in m.fields else None)
 
-    hr_bounds = tpl.tiz_proto
+    hr_bounds = tiz_tpl.tiz_proto
 
     def tiz(ref_mesg, ref_idx, ts, a, b):
         if not hr_bounds:
@@ -284,7 +291,7 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
                 zones[min(z, 6)] += 1000
         vals = dict(hr_bounds)
         vals.update({253: ts, 0: ref_mesg, 1: ref_idx, 2: zones})
-        emit(w, 216, tpl.layout(216), vals)
+        emit(w, 216, tiz_tpl.layout(216), vals)
 
     # ---- records (+ laps for moving sports, + gps_metadata like the watch)
     rec_lay_hr = tpl.layout(20, want={3})
@@ -339,7 +346,7 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
         sc = deg_to_semicircles
         v = {253: unix_to_fit(L["end"]), 254: L["idx"], 0: 9, 1: 1, 2: unix_to_fit(L["start"]),
              7: scaled(L["elapsed"], 1000), 8: scaled(L["timer"], 1000), 9: scaled(L["dist"], 100),
-             10: int(L["cycles"]), 11: cal, 15: scaled(L["hr_avg"]), 16: L["hr_max"],
+             10: int(L["cycles"]) if has_steps else None, 11: cal, 15: scaled(L["hr_avg"]), 16: L["hr_max"],
              17: int(L["cad_avg"]) if L["cad_avg"] else None, 18: int(L["cad_max"]) if L["cad_max"] else None,
              21: scaled(L["asc"]), 22: scaled(L["desc"]), 24: L["trigger"], 25: sp["sport"], 39: sp["sub_sport"],
              110: scaled(L["spd_avg"], 1000), 111: scaled(L["spd_max"], 1000),
@@ -396,9 +403,9 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
              73: scaled(r["speed"], 1000), 78: scaled(r["alt"], 5, 500),
              4: int(r["cad"]) if r["cad"] is not None else None,
              53: int((r["cad"] % 1) * 128) if r["cad"] is not None else None,
-             # cycle_length16: metres per stride (cadence is strides/min)
-             87: scaled(r["speed"] / (r["cad"] / 60.0) if r["cad"] and r["speed"] else 0.0, 100)
-             if sp["moving"] else None}
+              # cycle_length16: metres per stride (cadence is strides/min)
+              87: scaled(r["speed"] / (r["cad"] / 60.0) if r["cad"] and r["speed"] else 0.0, 100)
+              if (sp["moving"] and has_steps) else None}
         if r["lat"] is not None:
             v[0], v[1] = deg_to_semicircles(r["lat"]), deg_to_semicircles(r["lon"])
         emit(w, 20, lay, v)
@@ -445,10 +452,11 @@ def build(session: dict, template_path: str, out_path: str, serial_override=None
             17: max(hrs) if hrs else None, 25: 0, 26: max(1, len(laps_out)) if sp["moving"] else len(set_msgs),
             28: 0, 110: sp["name"], 152: 0, 81: 0, 184: 0}
     if sp["moving"]:
-        sess.update({10: int(total_steps / 2), 124: scaled(total_dist / timer_time if timer_time else 0, 1000),
+        sess.update({10: int(total_steps / 2) if has_steps else None,
+                     124: scaled(total_dist / timer_time if timer_time else 0, 1000),
                      125: scaled(max(spds) if spds else 0, 1000),
                      18: int(sum(cads) / len(cads)) if cads else None, 19: int(max(cads)) if cads else None,
-                     92: int(((sum(cads) / len(cads)) % 1) * 128) if cads else None, 93: 0,
+                     92: int(((sum(cads) / len(cads)) % 1) * 128) if cads else None, 93: 0 if cads else None,
                      22: scaled(climb(alts)[0]), 23: scaled(climb(alts)[1])})
         if lats:
             fr = next(r for r in rec if r["lat"] is not None)
@@ -481,15 +489,17 @@ def tpl_local_offset(tpl):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("session", help="normalized session JSON (from hc_export_reader.py)")
+    ap.add_argument("session", help="normalized session JSON (from hc_export_reader.py or tcx_reader.py)")
     ap.add_argument("--template", required=True,
                     help="a real FIT from your watch, same kind of activity (walk template for walks/runs, "
                          "strength template for strength)")
+    ap.add_argument("--tiz-template", help="optional sibling watch FIT to borrow HR zone boundaries from "
+                                           "if --template had no heart rate")
     ap.add_argument("-o", "--out", required=True)
     ap.add_argument("--serial", type=int, help="override unit id (default: template's)")
     a = ap.parse_args()
     session = json.load(open(a.session))
-    print(json.dumps(build(session, a.template, a.out, a.serial), indent=1))
+    print(json.dumps(build(session, a.template, a.out, a.serial, tiz_template_path=a.tiz_template), indent=1))
 
 
 if __name__ == "__main__":

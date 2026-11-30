@@ -9,11 +9,12 @@ data, so we clone it from a real file your watch wrote. Everything else is gener
 in the watch's exact message layout. Details are in **[FINDINGS.md](FINDINGS.md)**.
 
 ```
-Wear OS app ─▶ Health Connect ─▶ "Health Connect.zip" ─▶ hc_export_reader.py ─▶ session.json
-                                                                                     │
-          real Venu 2S FIT (template: identity + layouts) ──────────▶ build_fit.py ◀─┘
-                                                                         │
-                                                       .fit ─▶ upload.py / connect.garmin.com/modern/import-data
+Pixel Watch / Wear OS ─▶ TCX export (.tcx) ──────────────────▶ tcx_reader.py ──────┐
+                     └─▶ Health Connect ("Health Connect.zip") ─▶ hc_export_reader.py ─┴─▶ session.json
+                                                                                                │
+           real Venu 2S FIT / Export Original .zip (templates) ────────────────▶ build_fit.py ◀─┘
+                                                                                      │
+                                                                    .fit ─▶ upload.py / connect.garmin.com/modern/import-data
 ```
 
 ## Quick start
@@ -21,16 +22,25 @@ Wear OS app ─▶ Health Connect ─▶ "Health Connect.zip" ─▶ hc_export_r
 ```bash
 cd healthconnect
 mkdir templates   # git-ignored
-# 1. Garmin Connect (web) > one walk + one strength activity > gear > Export Original > unzip into templates/
-# 2. Phone: Settings > Health Connect > Export data  ->  "Health Connect.zip"
-python3 tools/hc_export_reader.py "Health Connect.zip" --schema   # sanity check (send me this if anything fails)
+# 1. Put one walk + one strength "Export Original" .zip (or unzipped .fit) from Garmin Connect into templates/
+
+# 2a. From Pixel Watch / Fitbit TCX exports (lift + walk in one shot):
+python3 tools/port.py lift_exercise_tcx_file.tcx Walk_exercise_tcx_file.tcx --templates templates --out out
+
+# 2b. Or from a Health Connect SQLite export (Settings > Health Connect > Export data -> "Health Connect.zip"):
+python3 tools/hc_export_reader.py "Health Connect.zip" --schema   # sanity check
 python3 tools/hc_export_reader.py "Health Connect.zip" --list
 python3 tools/port.py "Health Connect.zip" --templates templates --since 2026-11-01 --out out
-python3 tools/fit_fingerprint.py --diff templates/<real walk>.fit out/<generated walk>.fit   # optional
-# 3. Upload: drag out/*.fit into https://connect.garmin.com/modern/import-data, or
+
+# Optional: compare structural fingerprint against your real watch file
+python3 tools/fit_fingerprint.py --diff templates/<real walk>.fit out/<generated walk>.fit
+
+# 3. Upload: drag out/*.fit into https://connect.garmin.com/modern/import-data, or:
 pip install --upgrade garminconnect curl_cffi
 python3 tools/upload.py out/*.fit --dry-run   # checks for overlapping activities first
 python3 tools/upload.py out/*.fit
+# Or run convert + upload in one command:
+python3 tools/port.py lift_exercise_tcx_file.tcx Walk_exercise_tcx_file.tcx --templates templates --out out --upload --dry-run
 ```
 
 Start with **one** file and check it in Garmin Connect before doing a batch: device
@@ -41,9 +51,10 @@ name, HR graph, Training Effect, sets.
 | file | what |
 |---|---|
 | `tools/fitlib.py` | tiny FIT reader/writer (no deps). Handles undocumented fields and fixed layouts |
-| `tools/build_fit.py` | session JSON + template FIT → Venu-2S-shaped FIT |
+| `tools/build_fit.py` | session JSON + template FIT → Venu-2S-shaped FIT (with sibling HR-zone fallback) |
+| `tools/tcx_reader.py` | Pixel Watch / Fitbit / Health Connect TCX → session JSON (handles `Sport="Other"`) |
 | `tools/hc_export_reader.py` | Health Connect export → session JSON. AOSP table names; skips Garmin-originated data |
-| `tools/port.py` | the whole pipeline in one command |
+| `tools/port.py` | the whole pipeline in one command (accepts `.tcx`, HC `.zip`/`.db`, `.json`, or folders) |
 | `tools/upload.py` | Garmin Connect upload via python-garminconnect, with duplicate/overlap check |
 | `tools/fit_fingerprint.py` | structural fingerprint / diff of FIT files |
 | `tools/fit_to_session.py` | real FIT → session JSON (round-trip testing) |

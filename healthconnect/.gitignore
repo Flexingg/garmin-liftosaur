@@ -3,6 +3,8 @@ templates/
 out/
 *.fit
 *.FIT
+*.tcx
+*.TCX
 *.zip
 *.db
 hc_out/
